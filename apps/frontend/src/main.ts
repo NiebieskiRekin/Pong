@@ -1,17 +1,12 @@
 import './style.css'
-import { getXY, MSG_TYPE, parseMessageType, sendMovement } from "@projekt_websocket/common"
+import { getXY, MSG_TYPE, sendMovement } from "@projekt_websocket/common"
 
 
 const ws = new WebSocket('ws://localhost:3000/ws');
 const canvas = document.getElementById('canvas')! as HTMLCanvasElement;
 const ctx = canvas.getContext('2d')!;
 
-// Player object
-type Player = {
-    x: number,
-    y: number,
-    speed: number
-};
+
 
 let player: Player = {
   x: 0,
@@ -23,7 +18,7 @@ const p1Color = `rgba(250, 97, 87, 1)`;
 const p2Color = `rgba(0, 250, 87, 1)`;
 
 // Store all players
-let players: Map<number,Player> = new Map();
+
 
 // Handle WebSocket messages
 ws.onmessage = (event) => {
@@ -31,7 +26,8 @@ ws.onmessage = (event) => {
     try {
         const buffer = event.data as ArrayBuffer;
         const view = new DataView(buffer);
-        const {playerId, messageType} = parseMessageType(view.getUint8(0))
+        const messageType = view.getUint8(0);
+        const playerId = view.getUint8(1);
          
         switch (messageType) {
             case MSG_TYPE.MSG_JOIN: {
@@ -67,7 +63,6 @@ ws.onmessage = (event) => {
     }
 };
 
-// Handle player movement
 document.addEventListener('keydown', (event) => {
     const newState = { ...player };
 
