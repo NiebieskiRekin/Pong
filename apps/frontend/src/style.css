@@ -297,4 +297,8 @@ code {
 
 canvas {
   background: #eeeeee;
+  border: 1px solid black;
 }
+
+
+.message { margin: 5px 0; }
