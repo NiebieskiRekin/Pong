@@ -1,0 +1,12 @@
+{
+  "name": "@projekt_websocket/common",
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "build": "tsc"
+  },
+  "devDependencies": {
+    "tsx": "^4.7.1",
+    "typescript": "^5.8.3"
+  }
+}
