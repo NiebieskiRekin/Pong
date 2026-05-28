@@ -88,13 +88,16 @@ document.addEventListener('keydown', (event) => {
 function draw() {
     ctx.clearRect(0, 0, canvas.width, canvas.height);
 
-    // Draw all players
-    Object.entries(players).forEach(([_, p]) => {
+    // 1. Draw the local player
+    ctx.fillStyle = player.color;
+    ctx.fillRect(player.x, player.y, 20, 20);
+
+    // 2. Correctly iterate over the Map for remote players
+    players.forEach((p) => {
         ctx.fillStyle = p.color;
         ctx.fillRect(p.x, p.y, 20, 20);
     });
 
     requestAnimationFrame(draw);
 }
-
 draw()

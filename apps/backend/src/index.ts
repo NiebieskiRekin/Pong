@@ -18,11 +18,10 @@ app.get(
       const message = event.data;
       console.log(`Received: ${message}`);
       clients.forEach(client => {
-          if (client.readyState === WebSocket.OPEN) {
-              client.send(message as ArrayBuffer);
+          if (client.readyState === WebSocket.OPEN && client !== ws) {
+            client.send(message); 
           }
       });
-      ws.send(event.data as ArrayBuffer)
     },
 
     onClose(event, ws){
