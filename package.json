@@ -1,0 +1,27 @@
+{
+  "name": "projekt_websocket",
+  "workspaces": [
+    "apps/backend",
+    "packages/common",
+    "apps/frontend"
+  ],
+  "version": "1.0.0",
+  "scripts": {},
+  "license": "MIT",
+  "repository": {
+    "type": "git"
+  },
+  "devDependencies": {
+    "@eslint/compat": "^2.0.0",
+    "@eslint/js": "^10.0.1",
+    "@types/node": "^24.12.4",
+    "@typescript-eslint/eslint-plugin": "^8.48.1",
+    "@typescript-eslint/parser": "^8.49.0",
+    "eslint": "^10.4.0",
+    "eslint-config-prettier": "^10.1.8",
+    "eslint-plugin-prettier": "^5.5.4",
+    "globals": "^17.0.0",
+    "prettier": "^3.7.4",
+    "typescript-eslint": "^8.46.2"
+  }
+}
