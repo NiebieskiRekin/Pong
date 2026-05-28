@@ -6,7 +6,10 @@
     "build": "tsc"
   },
   "devDependencies": {
-    "tsx": "^4.7.1",
+    "tsx": "^4.22.3",
     "typescript": "^5.8.3"
+  },
+  "exports": {
+    ".": "./src/index.js"
   }
 }

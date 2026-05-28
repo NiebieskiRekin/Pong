@@ -1,14 +1,8 @@
 import './style.css'
-// import typescriptLogo from './assets/typescript.svg'
-// import viteLogo from './assets/vite.svg'
-// import heroImg from './assets/hero.png'
-// import { setupCounter } from './counter.ts'
+import { getXY, MSG_TYPE, parseMessageType, sendMovement } from "@projekt_websocket/common"
 
 
-// Initialize the WebSocket client
 const ws = new WebSocket('ws://localhost:3000/ws');
-
-// Get the canvas and its context
 const canvas = document.getElementById('canvas')! as HTMLCanvasElement;
 const ctx = canvas.getContext('2d')!;
 
@@ -16,41 +10,60 @@ const ctx = canvas.getContext('2d')!;
 type Player = {
     x: number,
     y: number,
-    color: string,
     speed: number
 };
 
 let player: Player = {
   x: 0,
   y: 0,
-  color: '#' + Math.floor(Math.random()*16777215).toString(16),
   speed: 5
 };
 
+const p1Color = `rgba(250, 97, 87, 1)`;
+const p2Color = `rgba(0, 250, 87, 1)`;
+
 // Store all players
-let players: Map<String,Player> = new Map();
+let players: Map<number,Player> = new Map();
 
 // Handle WebSocket messages
 ws.onmessage = (event) => {
     console.log(event.data)
-    const data = JSON.parse(event.data) ;
-
-    if (data.type === 'playerConnected') {
-        console.log('New player connected:', data.id);
-        players.set(data.id, {
-          x: data.x, y: data.y, color: data.color,
-          speed: 0
-        });
-    } else if (data.type === 'playerDisconnected') {
-        console.log('Player disconnected:', data.id);
-        players.delete(data.id)
-    } else if (data.type === 'playerMoved') {
-        let p = players.get(data.id)
-        if (p != undefined){
-          p.x = data.x
-          p.y = data.y
-          players.set(data.id, p)
+    try {
+        const buffer = event.data as ArrayBuffer;
+        const view = new DataView(buffer);
+        const {playerId, messageType} = parseMessageType(view.getUint8(0))
+         
+        switch (messageType) {
+            case MSG_TYPE.MSG_JOIN: {
+                console.log('New player connected:', playerId);
+                const {x,y} = getXY(view);
+                players.set(playerId, {
+                    x: x, y: y, speed: 0
+                });
+                break;
+            }
+            case MSG_TYPE.MSG_LEAVE: {
+                console.log('Player disconnected:', playerId);
+                players.delete(playerId)
+                break;
+            }
+            case MSG_TYPE.MSG_MOVED: {
+                let p = players.get(playerId)
+                const {x,y} = getXY(view);
+                if (p != undefined){
+                    p.x = x
+                    p.y = y
+                    players.set(playerId, p)
+                }
+                break;
+            }
+            default: {
+                break;
+            }
         }
+    } catch (e) {
+        console.error(e)
+        return
     }
 };
 
@@ -75,13 +88,8 @@ document.addEventListener('keydown', (event) => {
 
     player = newState;
 
-    // Send the updated position to the server
-    ws.send(JSON.stringify({
-        type: 'playerMoved',
-        id: window.location.search.split('id=')[1],
-        x: player.x,
-        y: player.y
-    }));
+    //  window.location.search.split('id=')[1],
+    sendMovement(ws,player.x,player.y,0)
 });
 
 // Draw the game state
@@ -89,12 +97,12 @@ function draw() {
     ctx.clearRect(0, 0, canvas.width, canvas.height);
 
     // 1. Draw the local player
-    ctx.fillStyle = player.color;
+    ctx.fillStyle = p1Color;
     ctx.fillRect(player.x, player.y, 20, 20);
 
     // 2. Correctly iterate over the Map for remote players
     players.forEach((p) => {
-        ctx.fillStyle = p.color;
+        ctx.fillStyle = p1Color;
         ctx.fillRect(p.x, p.y, 20, 20);
     });
 
