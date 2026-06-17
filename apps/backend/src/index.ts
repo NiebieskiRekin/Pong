@@ -1,212 +1,195 @@
-// backend
-import { serve, upgradeWebSocket } from '@hono/node-server';
+// Backend
+import { serve } from '@hono/node-server';
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import { WebSocketServer, WebSocket } from 'ws';
 import * as http from 'http';
+import { GAME_WIDTH, GAME_HEIGHT, PADDLE_HEIGHT, PADDLE_WIDTH, BALL_SIZE, TICK_RATE, PLAYER_START_Y, NUM_ROOMS, MsgType } from "@projekt_websocket/common";
 
-const wss = new WebSocketServer({ noServer: true, path: '/ws' })
+class GameRoom {
+    public id: number;
+    public players: [string | null, string | null] = [null, null];
+    public p1y: number = PLAYER_START_Y;
+    public p2y: number = PLAYER_START_Y;
+    public ball = { x: GAME_WIDTH / 2, y: GAME_HEIGHT / 2, vx: 5, vy: 5 };
+    public score = { p1: 0, p2: 0 };
+    public active: boolean = false;
+    private interval: NodeJS.Timeout | null = null;
+
+    constructor(id: number) {
+        this.id = id;
+    }
+
+    public addPlayer(sessionId: string): number {
+        if (this.players[0] === null) { this.players[0] = sessionId; return 0; }
+        if (this.players[1] === null) { this.players[1] = sessionId; return 1; }
+        return -1;
+    }
+
+    public get playerCount(): number {
+        return this.players.filter(p => p !== null).length;
+    }
+
+    public start() {
+        if (this.interval) return;
+        this.active = true;
+        this.resetBall();
+        this.interval = setInterval(() => this.tick(), TICK_RATE);
+    }
+
+    private tick() {
+        this.updatePhysics();
+        this.broadcastState();
+    }
+
+    private updatePhysics() {
+        this.ball.x += this.ball.vx;
+        this.ball.y += this.ball.vy;
+
+        // Odbicia od góry/dołu
+        if (this.ball.y <= 0 || this.ball.y >= GAME_HEIGHT - BALL_SIZE) {
+            this.ball.vy *= -1;
+        }
+
+        // Kolizja z lewą paletką
+        if (this.ball.x <= 20 + PADDLE_WIDTH && this.ball.x >= 20 && 
+            this.ball.y >= this.p1y && this.ball.y <= this.p1y + PADDLE_HEIGHT) {
+            this.ball.vx *= -1.05;
+            this.ball.x = 20 + PADDLE_WIDTH + 1;
+        }
+        
+        // Kolizja z prawą paletką
+        if (this.ball.x >= GAME_WIDTH - 30 - PADDLE_WIDTH && this.ball.x <= GAME_WIDTH - 30 && 
+            this.ball.y >= this.p2y && this.ball.y <= this.p2y + PADDLE_HEIGHT) {
+            this.ball.vx *= -1.05;
+            this.ball.x = GAME_WIDTH - 30 - PADDLE_WIDTH - 1;
+        }
+
+        // Punkty
+        if (this.ball.x < 0) { this.score.p2++; this.resetBall(); } 
+        else if (this.ball.x > GAME_WIDTH) { this.score.p1++; this.resetBall(); }
+    }
+
+    private resetBall() {
+        this.ball.x = GAME_WIDTH / 2;
+        this.ball.y = GAME_HEIGHT / 2;
+        this.ball.vx = 5 * (Math.random() > 0.5 ? 1 : -1);
+        this.ball.vy = 5 * (Math.random() > 0.5 ? 1 : -1);
+    }
+
+    private broadcastState() {
+        const buf = Buffer.alloc(11);
+        buf.writeUInt8(MsgType.GAME, 0);
+        buf.writeInt16BE(this.p1y, 1);
+        buf.writeInt16BE(this.p2y, 3);
+        buf.writeInt16BE(this.ball.x, 5);
+        buf.writeInt16BE(this.ball.y, 7);
+        buf.writeUInt8(this.score.p1, 9);
+        buf.writeUInt8(this.score.p2, 10);
+
+        this.players.forEach(sessionId => {
+            if (sessionId) sessionManager.sendTo(sessionId, buf);
+        });
+    }
+}
+
+class SessionManager {
+    private sessions = new Map<string, { ws: WebSocket, roomId: number | null, side: number | null }>();
+
+    public register(sessionId: string, ws: WebSocket) {
+        let session = this.sessions.get(sessionId);
+        if (session) {
+            session.ws = ws; // Aktualizacja gniazda (reconnect)
+            if (session.roomId !== null) {
+                this.sendJoined(ws, session.side!);
+            }
+        } else {
+            session = { ws, roomId: null, side: null };
+            this.sessions.set(sessionId, session);
+        }
+        return session;
+    }
+
+    public sendJoined(ws: WebSocket, side: number) {
+        const buf = Buffer.alloc(2);
+        buf.writeUInt8(MsgType.JOINED, 0);
+        buf.writeUInt8(side, 1);
+        ws.send(buf, { binary: true });
+    }
+
+    public sendTo(sessionId: string, data: Buffer) {
+        const session = this.sessions.get(sessionId);
+        if (session && session.ws.readyState === WebSocket.OPEN) {
+            session.ws.send(data, { binary: true });
+        }
+    }
+
+    public broadcastLobby(rooms: GameRoom[]) {
+        const buf = Buffer.alloc(1 + NUM_ROOMS);
+        buf.writeUInt8(MsgType.LOBBY, 0);
+        for (let i = 0; i < NUM_ROOMS; i++) {
+            buf.writeUInt8(rooms[i].playerCount, i + 1);
+        }
+        
+        this.sessions.forEach((session) => {
+            if (session.ws.readyState === WebSocket.OPEN && session.roomId === null) {
+                session.ws.send(buf, { binary: true });
+            }
+        });
+    }
+}
+
+const sessionManager = new SessionManager();
+const rooms: GameRoom[] = Array.from({ length: NUM_ROOMS }, (_, i) => new GameRoom(i));
+
+const app = new Hono()
+  .use('/*', cors())
+  .get('/api/status', (c) => c.json({ status: 'ok', activeGames: rooms.filter(r => r.active).length }));
+const server = serve({ fetch: app.fetch, port: 8080 });
+const wss = new WebSocketServer({ server: server, path: "/ws"});
 
 
 wss.on('connection', (ws: WebSocket, req: http.IncomingMessage) => {
-    if (!req.url?.startsWith('/ws')) {
-        ws.close();
-        return;
-    }
-
-    const urlParams = new URLSearchParams(req.url.split('?')[1]);
+    const urlParams = new URLSearchParams(req.url?.split('?')[1] || '');
     const sessionId = urlParams.get('session');
 
-    if (!sessionId) {
-        ws.close();
-        return;
-    }
+    if (!sessionId) return ws.close();
 
-    let session = sessions.get(sessionId);
-    if (session) {
-        session.ws = ws;
-        if (session.roomId !== null) {
-            const buf = Buffer.alloc(2);
-            buf.writeUInt8(MSG_JOINED, 0);
-            buf.writeUInt8(session.side!, 1);
-            ws.send(buf, { binary: true });
-        }
-    } else {
-        session = { ws, roomId: null, side: null };
-        sessions.set(sessionId, session);
-    }
-
-    if (session.roomId === null) broadcastLobby();
+    const session = sessionManager.register(sessionId, ws);
+    if (session.roomId === null) sessionManager.broadcastLobby(rooms);
 
     ws.on('message', (message: Buffer) => {
-        if (Buffer.isBuffer(message) && message.length > 0) {
-            const type = message.readUInt8(0);
+        if (!Buffer.isBuffer(message) || message.length === 0) return;
+        
+        const type = message.readUInt8(0);
 
-            if (type === MSG_JOIN_ROOM && message.length === 2) {
-                const roomId = message.readUInt8(1);
-                const room = rooms[roomId];
-                
-                if (room && session!.roomId === null) {
-                    let side = -1;
-                    if (room.players[0] === null) { side = 0; room.players[0] = sessionId; }
-                    else if (room.players[1] === null) { side = 1; room.players[1] = sessionId; }
+        if (type === MsgType.JOIN_ROOM && message.length === 2 && session.roomId === null) {
+            const roomId = message.readUInt8(1);
+            const room = rooms[roomId];
+            
+            if (!room) return;
 
-                    if (side !== -1) {
-                        session!.roomId = roomId;
-                        session!.side = side;
+            const side = room.addPlayer(sessionId);
+            if (side !== -1) {
+                session.roomId = roomId;
+                session.side = side;
+                sessionManager.sendJoined(ws, side);
+                sessionManager.broadcastLobby(rooms);
 
-                        const buf = Buffer.alloc(2);
-                        buf.writeUInt8(MSG_JOINED, 0);
-                        buf.writeUInt8(side, 1);
-                        ws.send(buf, { binary: true });
-
-                        broadcastLobby();
-
-                        if (room.players[0] !== null && room.players[1] !== null) {
-                            room.active = true;
-                            startGameLoop(room);
-                        }
-                    }
+                if (room.playerCount === 2) {
+                    room.start();
                 }
-            } 
-            else if (type === MSG_MOVE && message.length === 3 && session!.roomId !== null) {
-                const newY = message.readInt16BE(1);
-                const room = rooms[session!.roomId];
-                if (session!.side === 0) room.p1y = newY;
-                else if (session!.side === 1) room.p2y = newY;
             }
+        } 
+        else if (type === MsgType.MOVE && message.length === 3 && session.roomId !== null) {
+            const newY = message.readInt16BE(1);
+            const room = rooms[session.roomId];
+            
+            if (session.side === 0) room.p1y = newY;
+            else if (session.side === 1) room.p2y = newY;
         }
     });
 });
 
-const app = new Hono()
-.use('/*', cors())
-.get('/api/status', (c) => {
-    return c.json({ status: 'ok', activeGames: rooms.filter(r => r.active).length });
-}).get(
-  '/ws',
-  upgradeWebSocket((c) => ({
-    onMessage(event, ws) {
-      // ws.send()
-    },
-  }))
-)
 
-
-// Typy
-interface PlayerSession {
-    ws: WebSocket;
-    roomId: number | null;
-    side: number | null;
-}
-
-interface Room {
-    id: number;
-    players: [string | null, string | null];
-    p1y: number;
-    p2y: number;
-    ball: { x: number; y: number; vx: number; vy: number };
-    score: { p1: number; p2: number };
-    active: boolean;
-    interval: NodeJS.Timeout | null;
-}
-
-// Zmienne gry
-const GAME_WIDTH = 800;
-const GAME_HEIGHT = 600;
-const PADDLE_HEIGHT = 100;
-const BALL_SIZE = 10;
-const TICK_RATE = 1000 / 60;
-const PLAYER_START_Y = 250;
-const NUM_ROOMS = 4;
-
-// Stan serwera
-const sessions = new Map<string, PlayerSession>();
-const rooms: Room[] = Array.from({ length: NUM_ROOMS }, (_, i) => ({
-    id: i,
-    players: [null, null],
-    p1y: PLAYER_START_Y,
-    p2y: PLAYER_START_Y,
-    ball: { x: GAME_WIDTH / 2, y: GAME_HEIGHT / 2, vx: 5, vy: 5 },
-    score: { p1: 0, p2: 0 },
-    active: false,
-    interval: null
-}));
-
-// Typy komunikatów (bajt 0)
-const MSG_MOVE = 0x01;
-const MSG_JOIN_ROOM = 0x02;
-const MSG_LOBBY = 0x10;
-const MSG_GAME = 0x11;
-const MSG_JOINED = 0x12;
-
-function broadcastLobby() {
-    const buf = Buffer.alloc(5);
-    buf.writeUInt8(MSG_LOBBY, 0);
-    for (let i = 0; i < NUM_ROOMS; i++) {
-        const count = rooms[i].players.filter(p => p !== null).length;
-        buf.writeUInt8(count, i + 1);
-    }
-    
-    sessions.forEach((session) => {
-        if (session.ws.readyState === WebSocket.OPEN && session.roomId === null) {
-            session.ws.send(buf, { binary: true });
-        }
-    });
-}
-
-function resetBall(room: Room) {
-    room.ball.x = GAME_WIDTH / 2;
-    room.ball.y = GAME_HEIGHT / 2;
-    room.ball.vx = 5 * (Math.random() > 0.5 ? 1 : -1);
-    room.ball.vy = 5 * (Math.random() > 0.5 ? 1 : -1);
-}
-
-function startGameLoop(room: Room) {
-    if (room.interval) return;
-    
-    room.ball = { x: GAME_WIDTH / 2, y: GAME_HEIGHT / 2, vx: 6 * (Math.random() > 0.5 ? 1 : -1), vy: 4 * (Math.random() > 0.5 ? 1 : -1) };
-    
-    room.interval = setInterval(() => {
-        room.ball.x += room.ball.vx;
-        room.ball.y += room.ball.vy;
-
-        if (room.ball.y <= 0 || room.ball.y >= GAME_HEIGHT - BALL_SIZE) room.ball.vy *= -1;
-
-        if (room.ball.x <= 30 && room.ball.x >= 20 && room.ball.y >= room.p1y && room.ball.y <= room.p1y + PADDLE_HEIGHT) {
-            room.ball.vx *= -1.05;
-            room.ball.x = 31;
-        }
-        
-        if (room.ball.x >= GAME_WIDTH - 40 && room.ball.x <= GAME_WIDTH - 30 && room.ball.y >= room.p2y && room.ball.y <= room.p2y + PADDLE_HEIGHT) {
-            room.ball.vx *= -1.05;
-            room.ball.x = GAME_WIDTH - 41;
-        }
-
-        if (room.ball.x < 0) { room.score.p2++; resetBall(room); } 
-        else if (room.ball.x > GAME_WIDTH) { room.score.p1++; resetBall(room); }
-
-        const buf = Buffer.alloc(11);
-        buf.writeUInt8(MSG_GAME, 0);
-        buf.writeInt16BE(room.p1y, 1);
-        buf.writeInt16BE(room.p2y, 3);
-        buf.writeInt16BE(room.ball.x, 5);
-        buf.writeInt16BE(room.ball.y, 7);
-        buf.writeUInt8(room.score.p1, 9);
-        buf.writeUInt8(room.score.p2, 10);
-
-        room.players.forEach(sessionId => {
-            if (!sessionId) return;
-            const session = sessions.get(sessionId);
-            if (session && session.ws.readyState === WebSocket.OPEN) {
-                session.ws.send(buf, { binary: true });
-            }
-        });
-    }, TICK_RATE);
-}
-
-const server = serve({
-  fetch: app.fetch,
-  websocket: {server: wss},
-  port: 8080
-})
+console.log('Serwer działa na porcie 8080');
