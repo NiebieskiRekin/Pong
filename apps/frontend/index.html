@@ -1,24 +1,24 @@
 <!doctype html>
-<html lang="en">
+<html lang="pl">
 
 <head>
   <meta charset="UTF-8" />
   <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>projekt_websocket</title>
+  <title>Pong</title>
 </head>
 
 <body>
-  <!-- <div id="app"></div> -->
-  <!-- <div id="status">Connecting to server...</div>
-  <div id="messages"></div>
-  <div>
-    <input type="text" id="serverInput" placeholder="ws://localhost:3000/ws" value="ws://localhost:3000/ws">
-    <button id="connect">Connect</button>
-    <input type="text" id="messageInput" placeholder="Type your message">
-    <button id="send">Send</button>
-  </div> -->
-  <canvas id="canvas" width="480" height="320"></canvas>
+
+  <div id="lobby">
+    <h2>Pokoje gry</h2>
+    <div id="buttons"></div>
+  </div>
+
+  <div id="game-container">
+    <canvas id="gameCanvas" width="800" height="600"></canvas>
+    <div class="info">Sterowanie: ↑/↓</div>
+  </div>
   <script type="module" src="/src/main.ts"></script>
 </body>
 
