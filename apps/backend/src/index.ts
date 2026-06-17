@@ -1,9 +1,8 @@
-// Backend
 import { serve } from '@hono/node-server';
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import { WebSocketServer, WebSocket } from 'ws';
-import * as http from 'http';
+import { Server, IncomingMessage } from 'http';
 import { GAME_WIDTH, GAME_HEIGHT, PADDLE_HEIGHT, PADDLE_WIDTH, BALL_SIZE, TICK_RATE, PLAYER_START_Y, NUM_ROOMS, MsgType } from "@projekt_websocket/common";
 
 class GameRoom {
@@ -34,40 +33,50 @@ class GameRoom {
         if (this.interval) return;
         this.active = true;
         this.resetBall();
+        this.broadcastState();
         this.interval = setInterval(() => this.tick(), TICK_RATE);
     }
 
     private tick() {
         this.updatePhysics();
-        this.broadcastState();
     }
 
     private updatePhysics() {
+        let syncRequired = false;
+
         this.ball.x += this.ball.vx;
         this.ball.y += this.ball.vy;
 
         // Odbicia od góry/dołu
         if (this.ball.y <= 0 || this.ball.y >= GAME_HEIGHT - BALL_SIZE) {
             this.ball.vy *= -1;
+            this.ball.y = this.ball.y <= 0 ? 0 : GAME_HEIGHT - BALL_SIZE;
+            syncRequired = true;
         }
 
         // Kolizja z lewą paletką
-        if (this.ball.x <= 20 + PADDLE_WIDTH && this.ball.x >= 20 && 
-            this.ball.y >= this.p1y && this.ball.y <= this.p1y + PADDLE_HEIGHT) {
+        if (this.ball.vx < 0 && this.ball.x <= 20 + PADDLE_WIDTH && this.ball.x >= 20 && 
+            this.ball.y + BALL_SIZE >= this.p1y && this.ball.y <= this.p1y + PADDLE_HEIGHT) {
             this.ball.vx *= -1.05;
             this.ball.x = 20 + PADDLE_WIDTH + 1;
+            syncRequired = true;
         }
         
         // Kolizja z prawą paletką
-        if (this.ball.x >= GAME_WIDTH - 30 - PADDLE_WIDTH && this.ball.x <= GAME_WIDTH - 30 && 
-            this.ball.y >= this.p2y && this.ball.y <= this.p2y + PADDLE_HEIGHT) {
+        if (this.ball.vx > 0 && this.ball.x >= GAME_WIDTH - 30 - PADDLE_WIDTH && this.ball.x <= GAME_WIDTH - 30 && 
+            this.ball.y + BALL_SIZE >= this.p2y && this.ball.y <= this.p2y + PADDLE_HEIGHT) {
             this.ball.vx *= -1.05;
             this.ball.x = GAME_WIDTH - 30 - PADDLE_WIDTH - 1;
+            syncRequired = true;
         }
 
         // Punkty
-        if (this.ball.x < 0) { this.score.p2++; this.resetBall(); } 
-        else if (this.ball.x > GAME_WIDTH) { this.score.p1++; this.resetBall(); }
+        if (this.ball.x < 0) { this.score.p2++; this.resetBall(); syncRequired = true; } 
+        else if (this.ball.x > GAME_WIDTH) { this.score.p1++; this.resetBall(); syncRequired = true; }
+
+        if (syncRequired) {
+            this.broadcastState();
+        }
     }
 
     private resetBall() {
@@ -78,7 +87,7 @@ class GameRoom {
     }
 
     private broadcastState() {
-        const buf = Buffer.alloc(11);
+        const buf = Buffer.alloc(19);
         buf.writeUInt8(MsgType.GAME, 0);
         buf.writeInt16BE(this.p1y, 1);
         buf.writeInt16BE(this.p2y, 3);
@@ -86,6 +95,8 @@ class GameRoom {
         buf.writeInt16BE(this.ball.y, 7);
         buf.writeUInt8(this.score.p1, 9);
         buf.writeUInt8(this.score.p2, 10);
+        buf.writeFloatBE(this.ball.vx, 11);
+        buf.writeFloatBE(this.ball.vy, 15);
 
         this.players.forEach(sessionId => {
             if (sessionId) sessionManager.sendTo(sessionId, buf);
@@ -99,7 +110,7 @@ class SessionManager {
     public register(sessionId: string, ws: WebSocket) {
         let session = this.sessions.get(sessionId);
         if (session) {
-            session.ws = ws; // Aktualizacja gniazda (reconnect)
+            session.ws = ws;
             if (session.roomId !== null) {
                 this.sendJoined(ws, session.side!);
             }
@@ -146,10 +157,10 @@ const app = new Hono()
   .use('/*', cors())
   .get('/api/status', (c) => c.json({ status: 'ok', activeGames: rooms.filter(r => r.active).length }));
 const server = serve({ fetch: app.fetch, port: 8080 });
-const wss = new WebSocketServer({ server: server, path: "/ws"});
+const wss = new WebSocketServer({ server: server as Server, path: "/ws"});
 
 
-wss.on('connection', (ws: WebSocket, req: http.IncomingMessage) => {
+wss.on('connection', (ws: WebSocket, req: IncomingMessage) => {
     const urlParams = new URLSearchParams(req.url?.split('?')[1] || '');
     const sessionId = urlParams.get('session');
 
@@ -185,11 +196,21 @@ wss.on('connection', (ws: WebSocket, req: http.IncomingMessage) => {
             const newY = message.readInt16BE(1);
             const room = rooms[session.roomId];
             
-            if (session.side === 0) room.p1y = newY;
-            else if (session.side === 1) room.p2y = newY;
+            let changed = false;
+            if (session.side === 0 && room.p1y !== newY) { room.p1y = newY; changed = true; }
+            else if (session.side === 1 && room.p2y !== newY) { room.p2y = newY; changed = true; }
+
+            if (changed) {
+                const outBuf = Buffer.alloc(4);
+                outBuf.writeUInt8(MsgType.MOVE, 0);
+                outBuf.writeUInt8(session.side!, 1);
+                outBuf.writeInt16BE(newY, 2);
+
+                const otherPlayerId = room.players[session.side === 0 ? 1 : 0];
+                if (otherPlayerId) sessionManager.sendTo(otherPlayerId, outBuf);
+            }
         }
     });
 });
-
 
 console.log('Serwer działa na porcie 8080');

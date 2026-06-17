@@ -1,3 +1,4 @@
+// Frontend
 import { GAME_WIDTH, GAME_HEIGHT, PADDLE_HEIGHT, PADDLE_WIDTH, MsgType, NUM_ROOMS, PLAYER_START_Y } from "@projekt_websocket/common";
 import "./style.css";
 
@@ -10,6 +11,8 @@ class GameState {
     public p2y = PLAYER_START_Y;
     public ballX = GAME_WIDTH / 2;
     public ballY = GAME_HEIGHT / 2;
+    public ballVX = 0;
+    public ballVY = 0;
     public score1 = 0;
     public score2 = 0;
 }
@@ -52,6 +55,7 @@ class Renderer {
 
         // Wynik
         this.ctx.fillStyle = '#4CAF50';
+        this.ctx.font = '48px Consolas, monospace';
         this.ctx.fillText(`${state.score1}`, this.canvas.width / 4, 60);
         this.ctx.fillText(`${state.score2}`, (this.canvas.width / 4) * 3, 60);
 
@@ -75,7 +79,7 @@ class NetworkManager {
     
     constructor(sessionId: string, onMessageCallback: (view: DataView) => void) {
         const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-        const isLocalhost = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
+        const isLocalhost = window.location.hostname === 'localhost';
         const wsHost = isLocalhost ? 'localhost:8080' : window.location.host;
         const wsUrl = `${protocol}//${wsHost}/ws?session=${sessionId}`;
 
@@ -185,6 +189,13 @@ class PongClient {
             
             requestAnimationFrame(() => this.gameLoop());
         }
+        else if (type === MsgType.MOVE) {
+            // Odbiór mikropakietu z ruchem przeciwnika
+            const side = view.getUint8(1);
+            const y = view.getInt16(2);
+            if (side === 0) this.state.p1y = y;
+            else if (side === 1) this.state.p2y = y;
+        }
         else if (type === MsgType.GAME) {
             this.state.p1y = view.getInt16(1);
             this.state.p2y = view.getInt16(3);
@@ -192,6 +203,8 @@ class PongClient {
             this.state.ballY = view.getInt16(7);
             this.state.score1 = view.getUint8(9);
             this.state.score2 = view.getUint8(10);
+            this.state.ballVX = view.getFloat32(11);
+            this.state.ballVY = view.getFloat32(15);
 
             // Pobierz pozycję od serwera w pierwszej klatce np. przy powrocie po odświeżeniu
             if (!this.syncedAfterRefresh) {
@@ -203,6 +216,16 @@ class PongClient {
 
     private gameLoop() {
         if (!this.state.inGame) return;
+
+        // Lokalne przewidywanie ruchu piłki (Dead Reckoning)
+        this.state.ballX += this.state.ballVX;
+        this.state.ballY += this.state.ballVY;
+
+        // Prosta lokalna fizyka dla ścian (chroni przed rwaniem pomiędzy odbiciami serwera)
+        if (this.state.ballY <= 0 || this.state.ballY >= GAME_HEIGHT - 10) {
+            this.state.ballVY *= -1;
+            this.state.ballY = this.state.ballY <= 0 ? 0 : GAME_HEIGHT - 10;
+        }
 
         // Sterowanie
         if (this.input.keys.ArrowUp) this.myY -= BASE_MOVEMENT;
