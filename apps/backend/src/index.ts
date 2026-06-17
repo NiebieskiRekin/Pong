@@ -2,18 +2,20 @@ import { serve } from '@hono/node-server';
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import { WebSocketServer, WebSocket } from 'ws';
-import { Server, IncomingMessage } from 'http';
-import { GAME_WIDTH, GAME_HEIGHT, PADDLE_HEIGHT, PADDLE_WIDTH, BALL_SIZE, TICK_RATE, PLAYER_START_Y, NUM_ROOMS, MsgType } from "@projekt_websocket/common";
+import { Server, IncomingMessage} from 'http';
+import { GAME_WIDTH, GAME_HEIGHT, PADDLE_HEIGHT, PADDLE_WIDTH, BALL_SIZE, TICK_RATE, PLAYER_START_Y, NUM_ROOMS, MsgType, BALL_BASE_SPEED_X, BALL_BASE_SPEED_Y } from '@projekt_websocket/common';
 
 class GameRoom {
     public id: number;
     public players: [string | null, string | null] = [null, null];
     public p1y: number = PLAYER_START_Y;
     public p2y: number = PLAYER_START_Y;
-    public ball = { x: GAME_WIDTH / 2, y: GAME_HEIGHT / 2, vx: 5, vy: 5 };
+    public ball = { x: GAME_WIDTH / 2, y: GAME_HEIGHT / 2, vx: 0, vy: 0 };
     public score = { p1: 0, p2: 0 };
     public active: boolean = false;
-    private interval: NodeJS.Timeout | null = null;
+    
+    private timeoutId: NodeJS.Timeout | null = null;
+    private lastTickTime: number = 0;
 
     constructor(id: number) {
         this.id = id;
@@ -25,27 +27,59 @@ class GameRoom {
         return -1;
     }
 
+    public removePlayer(sessionId: string) {
+        if (this.players[0] === sessionId) this.players[0] = null;
+        else if (this.players[1] === sessionId) this.players[1] = null;
+        
+        if (this.playerCount < 2) {
+            this.stop();
+        }
+    }
+
     public get playerCount(): number {
         return this.players.filter(p => p !== null).length;
     }
 
     public start() {
-        if (this.interval) return;
+        if (this.active) return;
         this.active = true;
         this.resetBall();
-        this.broadcastState();
-        this.interval = setInterval(() => this.tick(), TICK_RATE);
+        
+        setTimeout(() => {
+            this.lastTickTime = performance.now();
+            this.broadcastState(); 
+            this.loop();
+        }, 1000); 
     }
 
-    private tick() {
-        this.updatePhysics();
+    public stop() {
+        this.active = false;
+        if (this.timeoutId) {
+            clearTimeout(this.timeoutId);
+            this.timeoutId = null;
+        }
+        this.resetBall();
+        this.score = { p1: 0, p2: 0 };
     }
 
-    private updatePhysics() {
+    private loop() {
+        if (!this.active) return;
+
+        const now = performance.now();
+        const delta = (now - this.lastTickTime) / 1000; // sekundy
+        this.lastTickTime = now;
+
+        this.updatePhysics(delta);
+
+        const nextTickDelay = Math.max(0, TICK_RATE - (performance.now() - now));
+        this.timeoutId = setTimeout(() => this.loop(), nextTickDelay);
+    }
+
+    private updatePhysics(delta: number) {
         let syncRequired = false;
 
-        this.ball.x += this.ball.vx;
-        this.ball.y += this.ball.vy;
+        this.ball.x += this.ball.vx * delta;
+        this.ball.y += this.ball.vy * delta;
 
         // Odbicia od góry/dołu
         if (this.ball.y <= 0 || this.ball.y >= GAME_HEIGHT - BALL_SIZE) {
@@ -82,17 +116,17 @@ class GameRoom {
     private resetBall() {
         this.ball.x = GAME_WIDTH / 2;
         this.ball.y = GAME_HEIGHT / 2;
-        this.ball.vx = 5 * (Math.random() > 0.5 ? 1 : -1);
-        this.ball.vy = 5 * (Math.random() > 0.5 ? 1 : -1);
+        this.ball.vx = BALL_BASE_SPEED_X * (Math.random() > 0.5 ? 1 : -1);
+        this.ball.vy = BALL_BASE_SPEED_Y * (Math.random() > 0.5 ? 1 : -1);
     }
 
     private broadcastState() {
-        const buf = Buffer.alloc(19);
+        const buf = Buffer.alloc(19); 
         buf.writeUInt8(MsgType.GAME, 0);
         buf.writeInt16BE(this.p1y, 1);
         buf.writeInt16BE(this.p2y, 3);
-        buf.writeInt16BE(this.ball.x, 5);
-        buf.writeInt16BE(this.ball.y, 7);
+        buf.writeInt16BE(Math.round(this.ball.x), 5);
+        buf.writeInt16BE(Math.round(this.ball.y), 7);
         buf.writeUInt8(this.score.p1, 9);
         buf.writeUInt8(this.score.p2, 10);
         buf.writeFloatBE(this.ball.vx, 11);
@@ -110,7 +144,7 @@ class SessionManager {
     public register(sessionId: string, ws: WebSocket) {
         let session = this.sessions.get(sessionId);
         if (session) {
-            session.ws = ws;
+            session.ws = ws; 
             if (session.roomId !== null) {
                 this.sendJoined(ws, session.side!);
             }
@@ -124,6 +158,13 @@ class SessionManager {
     public sendJoined(ws: WebSocket, side: number) {
         const buf = Buffer.alloc(2);
         buf.writeUInt8(MsgType.JOINED, 0);
+        buf.writeUInt8(side, 1);
+        ws.send(buf, { binary: true });
+    }
+
+    public sendLeft(ws: WebSocket, side: number) {
+        const buf = Buffer.alloc(2);
+        buf.writeUInt8(MsgType.LEAVE_ROOM, 0);
         buf.writeUInt8(side, 1);
         ws.send(buf, { binary: true });
     }
@@ -153,12 +194,9 @@ class SessionManager {
 const sessionManager = new SessionManager();
 const rooms: GameRoom[] = Array.from({ length: NUM_ROOMS }, (_, i) => new GameRoom(i));
 
-const app = new Hono()
-  .use('/*', cors())
-  .get('/api/status', (c) => c.json({ status: 'ok', activeGames: rooms.filter(r => r.active).length }));
+const app = new Hono().use('/*', cors()).get('/api/status', (c) => c.json({ status: 'ok', activeGames: rooms.filter(r => r.active).length }));
 const server = serve({ fetch: app.fetch, port: 8080 });
-const wss = new WebSocketServer({ server: server as Server, path: "/ws"});
-
+const wss = new WebSocketServer({ server: server as Server, path: '/ws' });
 
 wss.on('connection', (ws: WebSocket, req: IncomingMessage) => {
     const urlParams = new URLSearchParams(req.url?.split('?')[1] || '');
@@ -192,6 +230,16 @@ wss.on('connection', (ws: WebSocket, req: IncomingMessage) => {
                 }
             }
         } 
+        else if (type === MsgType.LEAVE_ROOM && session.roomId !== null) {
+            const room = rooms[session.roomId];
+            if (room) {
+                room.removePlayer(sessionId);
+            }
+            session.roomId = null;
+            session.side = null;
+            sessionManager.broadcastLobby(rooms);
+            sessionManager.sendLeft(ws, session.side!);
+        }
         else if (type === MsgType.MOVE && message.length === 3 && session.roomId !== null) {
             const newY = message.readInt16BE(1);
             const room = rooms[session.roomId];
@@ -210,6 +258,14 @@ wss.on('connection', (ws: WebSocket, req: IncomingMessage) => {
                 if (otherPlayerId) sessionManager.sendTo(otherPlayerId, outBuf);
             }
         }
+    });
+
+    ws.on('close', () => {
+        if (session == null || session.roomId == null){
+            return;
+        }
+        const room = rooms[session.roomId];
+        room.stop()
     });
 });
 

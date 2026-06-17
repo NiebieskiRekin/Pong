@@ -1,8 +1,6 @@
 // Frontend
-import { GAME_WIDTH, GAME_HEIGHT, PADDLE_HEIGHT, PADDLE_WIDTH, MsgType, NUM_ROOMS, PLAYER_START_Y } from "@projekt_websocket/common";
+import { GAME_WIDTH, GAME_HEIGHT, PADDLE_HEIGHT, PADDLE_WIDTH, MsgType, NUM_ROOMS, PLAYER_START_Y, PADDLE_SPEED } from "@projekt_websocket/common";
 import "./style.css";
-
-const BASE_MOVEMENT = 7;
 
 class GameState {
     public inGame = false;
@@ -15,6 +13,8 @@ class GameState {
     public ballVY = 0;
     public score1 = 0;
     public score2 = 0;
+    public p1active = false;
+    public p2active = false;
 }
 
 class InputManager {
@@ -64,10 +64,14 @@ class Renderer {
         const drawP1Y = state.side === 0 ? myY : state.p1y;
         const drawP2Y = state.side === 1 ? myY : state.p2y;
 
-        this.ctx.fillRect(20, drawP1Y, PADDLE_WIDTH, PADDLE_HEIGHT);
-        this.ctx.fillRect(this.canvas.width - 30, drawP2Y, PADDLE_WIDTH, PADDLE_HEIGHT);
+        if (state.p1active)
+            this.ctx.fillRect(20, drawP1Y, PADDLE_WIDTH, PADDLE_HEIGHT);
+
+        if (state.p2active)
+            this.ctx.fillRect(this.canvas.width - 30, drawP2Y, PADDLE_WIDTH, PADDLE_HEIGHT);
 
         // Piłka
+        this.ctx.fillStyle = '#FFFFFF';
         this.ctx.beginPath(); 
         this.ctx.arc(state.ballX, state.ballY, 10, 0, Math.PI * 2); 
         this.ctx.fill();
@@ -79,7 +83,7 @@ class NetworkManager {
     
     constructor(sessionId: string, onMessageCallback: (view: DataView) => void) {
         const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-        const isLocalhost = window.location.hostname === 'localhost';
+        const isLocalhost = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
         const wsHost = isLocalhost ? 'localhost:8080' : window.location.host;
         const wsUrl = `${protocol}//${wsHost}/ws?session=${sessionId}`;
 
@@ -98,21 +102,30 @@ class NetworkManager {
         }
     }
 
+    public leaveRoom() {
+        if (this.ws.readyState === WebSocket.OPEN) {
+            const buffer = new ArrayBuffer(1);
+            const view = new DataView(buffer);
+            view.setUint8(0, MsgType.LEAVE_ROOM);
+            this.ws.send(buffer);
+        }
+    }
+
     public sendMove(y: number) {
         if (this.ws.readyState === WebSocket.OPEN) {
             const buffer = new ArrayBuffer(3);
             const view = new DataView(buffer);
             view.setUint8(0, MsgType.MOVE);
-            view.setInt16(1, y);
+            view.setInt16(1, Math.round(y));
             this.ws.send(buffer);
         }
     }
 }
 
 class LobbyUI {
-    private network: NetworkManager;
+    private network: NetworkManager
     constructor(network: NetworkManager) {
-        this.network = network;
+        this.network = network
     }
 
     public init() {
@@ -121,6 +134,13 @@ class LobbyUI {
         
         for (let i = 0; i < NUM_ROOMS; i++) {
             buttonsDiv.appendChild(this.createButton(i));
+        }
+
+        const leaveBtn = document.getElementById('leave-btn');
+        if (leaveBtn) {
+            leaveBtn.onclick = () => {
+                this.network.leaveRoom();
+            };
         }
     }
 
@@ -144,9 +164,18 @@ class LobbyUI {
         }
     }
 
-    public hide() {
+    public showLobby() {
         const lobby = document.getElementById('lobby');
+        const gameCont = document.getElementById('game-container');
+        if (lobby) lobby.style.display = 'flex';
+        if (gameCont) gameCont.style.display = 'none';
+    }
+
+    public hideLobby() {
+        const lobby = document.getElementById('lobby');
+        const gameCont = document.getElementById('game-container');
         if (lobby) lobby.style.display = 'none';
+        if (gameCont) gameCont.style.display = 'block';
     }
 }
 
@@ -160,6 +189,9 @@ class PongClient {
     private myY = PLAYER_START_Y;
     private lastSentY = -1;
     private syncedAfterRefresh = false;
+
+    private lastTime = 0;
+    private animationFrameId: number | null = null;
 
     constructor() {
         let sessionId = localStorage.getItem('pong_session');
@@ -178,19 +210,36 @@ class PongClient {
 
         if (type === MsgType.LOBBY) {
             this.lobbyUI.update(view);
+            // Jeśli dostaliśmy LOBBY, oznacza to, że serwer uważa nas za będących w lobby.
+            if (this.state.inGame) {
+                this.stopGameLoop();
+                this.lobbyUI.showLobby();
+                this.state.inGame = false;
+            }
         }
         else if (type === MsgType.JOINED) {
             this.state.side = view.getUint8(1);
             this.state.inGame = true;
-            this.lobbyUI.hide();
+            this.lobbyUI.hideLobby();
+            if (this.state.side == 0)
+                this.state.p1active = true
+            if (this.state.side == 1)
+                this.state.p1active = true
             
-            const gameCont = document.getElementById('game-container');
-            if (gameCont) gameCont.style.display = 'block';
+            this.lastTime = performance.now();
+            this.startGameLoop();
+        }
+        else if (type === MsgType.LEAVE_ROOM) {
+            this.state.side = view.getUint8(1);
+            this.state.inGame = false;
+            if (this.state.side == 0)
+                this.state.p1active = false
+            if (this.state.side == 1)
+                this.state.p1active = false
             
-            requestAnimationFrame(() => this.gameLoop());
+            this.stopGameLoop();
         }
         else if (type === MsgType.MOVE) {
-            // Odbiór mikropakietu z ruchem przeciwnika
             const side = view.getUint8(1);
             const y = view.getInt16(2);
             if (side === 0) this.state.p1y = y;
@@ -205,8 +254,9 @@ class PongClient {
             this.state.score2 = view.getUint8(10);
             this.state.ballVX = view.getFloat32(11);
             this.state.ballVY = view.getFloat32(15);
+            this.state.p1active = true
+            this.state.p2active = true
 
-            // Pobierz pozycję od serwera w pierwszej klatce np. przy powrocie po odświeżeniu
             if (!this.syncedAfterRefresh) {
                 this.myY = this.state.side === 0 ? this.state.p1y : this.state.p2y;
                 this.syncedAfterRefresh = true;
@@ -214,35 +264,50 @@ class PongClient {
         }
     }
 
-    private gameLoop() {
+    private startGameLoop() {
+        if (this.animationFrameId === null) {
+            this.animationFrameId = requestAnimationFrame((t) => this.gameLoop(t));
+        }
+    }
+
+    private stopGameLoop() {
+        if (this.animationFrameId !== null) {
+            cancelAnimationFrame(this.animationFrameId);
+            this.animationFrameId = null;
+        }
+    }
+
+    private gameLoop(timestamp: number) {
         if (!this.state.inGame) return;
 
-        // Lokalne przewidywanie ruchu piłki (Dead Reckoning)
-        this.state.ballX += this.state.ballVX;
-        this.state.ballY += this.state.ballVY;
+        const delta = (timestamp - this.lastTime) / 1000; // s
+        this.lastTime = timestamp;
 
-        // Prosta lokalna fizyka dla ścian (chroni przed rwaniem pomiędzy odbiciami serwera)
+        this.state.ballX += this.state.ballVX * delta;
+        this.state.ballY += this.state.ballVY * delta;
+
+        // Lokalna korekta kolizji z sufitami
         if (this.state.ballY <= 0 || this.state.ballY >= GAME_HEIGHT - 10) {
             this.state.ballVY *= -1;
             this.state.ballY = this.state.ballY <= 0 ? 0 : GAME_HEIGHT - 10;
         }
 
-        // Sterowanie
-        if (this.input.keys.ArrowUp) this.myY -= BASE_MOVEMENT;
-        if (this.input.keys.ArrowDown) this.myY += BASE_MOVEMENT;
+        // piksele na sekundę
+        const moveDist = PADDLE_SPEED * delta;
+        if (this.input.keys.ArrowUp) this.myY -= moveDist;
+        if (this.input.keys.ArrowDown) this.myY += moveDist;
 
-        // Ograniczenie planszy
         if (this.myY < 0) this.myY = 0;
         if (this.myY > GAME_HEIGHT - PADDLE_HEIGHT) this.myY = GAME_HEIGHT - PADDLE_HEIGHT;
 
-        // Aktualizacja u serwera jeżeli zaszła zmiana
-        if (this.myY !== this.lastSentY) {
+        // Wysłanie tylko jeśli gracz przesunął paletkę o min 1 piksel
+        if (Math.abs(this.myY - this.lastSentY) >= 1) {
             this.network.sendMove(this.myY);
             this.lastSentY = this.myY;
         }
 
         this.renderer.draw(this.state, this.myY);
-        requestAnimationFrame(() => this.gameLoop());
+        this.animationFrameId = requestAnimationFrame((t) => this.gameLoop(t));
     }
 }
 
