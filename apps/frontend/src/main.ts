@@ -1,4 +1,3 @@
-// Frontend
 import { GAME_WIDTH, GAME_HEIGHT, PADDLE_HEIGHT, PADDLE_WIDTH, MsgType, NUM_ROOMS, PLAYER_START_Y, PADDLE_SPEED } from "@projekt_websocket/common";
 import "./style.css";
 
@@ -228,22 +227,20 @@ class PongClient {
             this.state.inGame = true;
             this.lobbyUI.hideLobby();
             if (this.state.side == 0)
-                this.state.p1active = true
+                this.state.p1active = true;
             if (this.state.side == 1)
-                this.state.p1active = true
+                this.state.p2active = true;
             
             this.lastTime = performance.now();
             this.startGameLoop();
         }
         else if (type === MsgType.LEAVE_ROOM) {
-            this.state.side = view.getUint8(1);
             this.state.inGame = false;
-            if (this.state.side == 0)
-                this.state.p1active = false
-            if (this.state.side == 1)
-                this.state.p1active = false
+            this.state.p1active = false;
+            this.state.p2active = false;
             
             this.stopGameLoop();
+            this.lobbyUI.showLobby();
         }
         else if (type === MsgType.MOVE) {
             const side = view.getUint8(1);

@@ -15,6 +15,7 @@ class GameRoom {
     public active: boolean = false;
     
     private timeoutId: NodeJS.Timeout | null = null;
+    private resetTimeoutId: NodeJS.Timeout | null = null;
     private lastTickTime: number = 0;
 
     constructor(id: number) {
@@ -43,13 +44,12 @@ class GameRoom {
     public start() {
         if (this.active) return;
         this.active = true;
+        this.score = { p1: 0, p2: 0 };
         this.resetBall();
         
-        setTimeout(() => {
-            this.lastTickTime = performance.now();
-            this.broadcastState(); 
-            this.loop();
-        }, 1000); 
+        this.lastTickTime = performance.now();
+        this.broadcastState(); 
+        this.loop();
     }
 
     public stop() {
@@ -58,7 +58,11 @@ class GameRoom {
             clearTimeout(this.timeoutId);
             this.timeoutId = null;
         }
-        this.resetBall();
+        if (this.resetTimeoutId) {
+            clearTimeout(this.resetTimeoutId);
+            this.resetTimeoutId = null;
+        }
+        this.resetBallImmediate();
         this.score = { p1: 0, p2: 0 };
     }
 
@@ -140,14 +144,26 @@ class GameRoom {
         }
     }
 
-    private resetBall() {
+    private resetBallImmediate() {
         this.ball.x = GAME_WIDTH / 2;
         this.ball.y = GAME_HEIGHT / 2;
-        this.ball.vx = BALL_BASE_SPEED_X * (Math.random() > 0.5 ? 1 : -1);
-        this.ball.vy = BALL_BASE_SPEED_Y * (Math.random() > 0.5 ? 1 : -1);
+        this.ball.vx = 0;
+        this.ball.vy = 0;
     }
 
-    private broadcastState() {
+    private resetBall() {
+        this.resetBallImmediate();
+        if (this.resetTimeoutId) clearTimeout(this.resetTimeoutId);
+        
+        this.resetTimeoutId = setTimeout(() => {
+            if (!this.active) return;
+            this.ball.vx = BALL_BASE_SPEED_X * (Math.random() > 0.5 ? 1 : -1);
+            this.ball.vy = BALL_BASE_SPEED_Y * (Math.random() > 0.5 ? 1 : -1);
+            this.broadcastState();
+        }, 1000);
+    }
+
+    public getFullStateBuffer(): Buffer {
         const buf = Buffer.alloc(19); 
         buf.writeUInt8(MsgType.GAME, 0);
         buf.writeInt16BE(this.p1y, 1);
@@ -158,7 +174,11 @@ class GameRoom {
         buf.writeUInt8(this.score.p2, 10);
         buf.writeFloatBE(this.ball.vx, 11);
         buf.writeFloatBE(this.ball.vy, 15);
+        return buf;
+    }
 
+    private broadcastState() {
+        const buf = this.getFullStateBuffer();
         this.players.forEach(sessionId => {
             if (sessionId) sessionManager.sendTo(sessionId, buf);
         });
@@ -187,6 +207,10 @@ class SessionManager {
         buf.writeUInt8(MsgType.JOINED, 0);
         buf.writeUInt8(side, 1);
         ws.send(buf, { binary: true });
+    }
+
+    public getSession(sessionId: string) {
+        return this.sessions.get(sessionId);
     }
 
     public sendLeft(ws: WebSocket, side: number) {
@@ -232,7 +256,14 @@ wss.on('connection', (ws: WebSocket, req: IncomingMessage) => {
     if (!sessionId) return ws.close();
 
     const session = sessionManager.register(sessionId, ws);
-    if (session.roomId === null) sessionManager.broadcastLobby(rooms);
+    if (session.roomId === null) {
+        sessionManager.broadcastLobby(rooms);
+    } else {
+        const room = rooms[session.roomId];
+        if (room) {
+            sessionManager.sendTo(sessionId, room.getFullStateBuffer());
+        }
+    }
 
     ws.on('message', (message: Buffer) => {
         if (!Buffer.isBuffer(message) || message.length === 0) return;
@@ -260,12 +291,22 @@ wss.on('connection', (ws: WebSocket, req: IncomingMessage) => {
         else if (type === MsgType.LEAVE_ROOM && session.roomId !== null) {
             const room = rooms[session.roomId];
             if (room) {
-                room.removePlayer(sessionId);
+                const playersToKick = [...room.players];
+                room.players = [null, null];
+                room.stop();
+
+                playersToKick.forEach(playerId => {
+                    if (playerId) {
+                        const s = sessionManager.getSession(playerId);
+                        if (s) {
+                            s.roomId = null;
+                            s.side = null;
+                            sessionManager.sendLeft(s.ws, 0);
+                        }
+                    }
+                });
             }
-            session.roomId = null;
-            session.side = null;
             sessionManager.broadcastLobby(rooms);
-            sessionManager.sendLeft(ws, session.side!);
         }
         else if (type === MsgType.MOVE && message.length === 3 && session.roomId !== null) {
             const newY = message.readInt16BE(1);
