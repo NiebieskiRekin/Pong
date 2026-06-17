@@ -7,8 +7,6 @@
     "start": "node dist/index.js"
   },
   "dependencies": {
-    "@hono/node-server": "^2.0.4",
-    "hono": "^4.12.23",
     "ws": "^8.21.0",
     "@projekt_websocket/common": "workspace:*"
   },

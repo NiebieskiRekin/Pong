@@ -1,8 +1,5 @@
-import { serve } from '@hono/node-server';
-import { Hono } from 'hono';
-import { cors } from 'hono/cors';
 import { WebSocketServer, WebSocket } from 'ws';
-import { Server, IncomingMessage} from 'http';
+import { IncomingMessage } from 'http';
 import { GAME_WIDTH, GAME_HEIGHT, PADDLE_HEIGHT, PADDLE_WIDTH, BALL_SIZE, TICK_RATE, PLAYER_START_Y, NUM_ROOMS, MsgType, BALL_BASE_SPEED_X, BALL_BASE_SPEED_Y } from '@projekt_websocket/common';
 
 class GameRoom {
@@ -280,10 +277,7 @@ class SessionManager {
 const sessionManager = new SessionManager();
 const rooms: GameRoom[] = Array.from({ length: NUM_ROOMS }, (_, i) => new GameRoom(i));
 
-const app = new Hono().use('/*', cors()).get('/api/status', (c) => c.json({ status: 'ok', activeGames: rooms.filter(r => r.active).length }));
-const server = serve({ fetch: app.fetch, port: 8080 });
-const wss = new WebSocketServer({ server: server as Server, path: '/ws' });
-
+const wss = new WebSocketServer({ path: '/ws', port: 8080 });
 wss.on('connection', (ws: WebSocket, req: IncomingMessage) => {
     const urlParams = new URLSearchParams(req.url?.split('?')[1] || '');
     const sessionId = urlParams.get('session');
@@ -373,13 +367,13 @@ wss.on('connection', (ws: WebSocket, req: IncomingMessage) => {
         }
     });
 
-    ws.on('close', () => {
-        if (session == null || session.roomId == null){
-            return;
-        }
-        const room = rooms[session.roomId];
-        room.pause();
-    });
+    // ws.on('close', () => {
+    //     if (session == null || session.roomId == null){
+    //         return;
+    //     }
+    //     const room = rooms[session.roomId];
+    //     room.pause();
+    // });
 });
 
 console.log('Serwer działa na porcie 8080');
