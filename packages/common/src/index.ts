@@ -21,5 +21,7 @@ export enum MsgType {
     GAME = 0x11,
     JOINED = 0x12,
     END = 0x13,
-    SESSION_MOVED = 0x14
+    SESSION_MOVED = 0x14,
+    PLAYER_DISCONNECTED = 0x15,
+    PLAYER_RECONNECTED = 0x16
 }

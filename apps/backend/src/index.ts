@@ -1,6 +1,6 @@
 import { WebSocketServer, WebSocket } from 'ws';
 import { IncomingMessage } from 'http';
-import { GAME_WIDTH, GAME_HEIGHT, PADDLE_HEIGHT, PADDLE_WIDTH, BALL_SIZE, TICK_RATE, PLAYER_START_Y, NUM_ROOMS, MsgType, BALL_BASE_SPEED_X, BALL_BASE_SPEED_Y, KICK_TIMEOUT_MS } from '@projekt_websocket/common';
+import { GAME_WIDTH, GAME_HEIGHT, PADDLE_HEIGHT, PADDLE_WIDTH, BALL_SIZE, TICK_RATE, PLAYER_START_Y, NUM_ROOMS, MsgType, BALL_BASE_SPEED_X, BALL_BASE_SPEED_Y, KICK_TIMEOUT_MS, PADDLE_SPEED } from '@projekt_websocket/common';
 
 class GameRoom {
     public id: number;
@@ -36,6 +36,14 @@ class GameRoom {
 
     public get playerCount(): number {
         return this.players.filter(p => p !== null).length;
+    }
+
+    public broadcastMessage(type: MsgType) {
+        const buf = Buffer.alloc(1);
+        buf.writeUInt8(type, 0);
+        this.players.forEach(p => {
+            if (p) sessionManager.sendTo(p, buf);
+        });
     }
 
     public start() {
@@ -75,12 +83,15 @@ class GameRoom {
             clearTimeout(this.resetTimeoutId);
             this.resetTimeoutId = null;
         }
+        this.broadcastMessage(MsgType.PLAYER_DISCONNECTED);
     }
 
     public resume() {
         if (this.active) return;
         this.active = true;
         this.lastTickTime = performance.now();
+        
+        this.broadcastMessage(MsgType.PLAYER_RECONNECTED);
         
         if (this.ball.vx === 0 && this.ball.vy === 0) {
             this.resetBall();

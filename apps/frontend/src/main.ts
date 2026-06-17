@@ -124,7 +124,7 @@ class NetworkManager {
 class LobbyUI {
     private network: NetworkManager
     constructor(network: NetworkManager) {
-        this.network = network
+        this.network = network;
     }
 
     public init() {
@@ -138,6 +138,7 @@ class LobbyUI {
         const leaveBtn = document.getElementById('leave-btn');
         if (leaveBtn) {
             leaveBtn.onclick = () => {
+                this.intentionalLeave = true;
                 this.network.leaveRoom();
             };
         }
@@ -188,6 +189,7 @@ class PongClient {
     private myY = PLAYER_START_Y;
     private lastSentY = -1;
     private syncedAfterRefresh = false;
+    private waitingForOpponent = false;
 
     private lastTime = 0;
     private animationFrameId: number | null = null;
@@ -202,6 +204,26 @@ class PongClient {
         this.network = new NetworkManager(sessionId, this.handleNetworkMessage.bind(this));
         this.lobbyUI = new LobbyUI(this.network);
         this.lobbyUI.init();
+    }
+
+    private showStatus(text: string, timeout = 0) {
+        let div = document.getElementById('game-status-msg')!;
+        
+        if (text === "") {
+            div.style.opacity = '0';
+            return;
+        }
+
+        div.innerText = text;
+        div.style.opacity = '1';
+
+        const winAny = window as any;
+        if (winAny.statusTimeout) clearTimeout(winAny.statusTimeout);
+        if (timeout > 0) {
+            winAny.statusTimeout = setTimeout(() => {
+                div!.style.opacity = '0';
+            }, timeout);
+        }
     }
 
     private handleNetworkMessage(view: DataView) {
@@ -229,11 +251,21 @@ class PongClient {
             this.lobbyUI.showLobby();
             if (this.network.ws) this.network.ws.close();
         }
+        else if (type === MsgType.PLAYER_DISCONNECTED) {
+            this.showStatus("Przeciwnik rozłączył się. Oczekiwanie (30s)...");
+            this.waitingForOpponent = true;
+        }
+        else if (type === MsgType.PLAYER_RECONNECTED) {
+            this.showStatus("Przeciwnik powrócił do gry!", 3000);
+            this.waitingForOpponent = false;
+        }
         else if (type === MsgType.JOINED) {
             this.state = new GameState();
             this.myY = PLAYER_START_Y;
             this.syncedAfterRefresh = false;
             this.lastSentY = -1;
+            this.lastSentDir = 0;
+            this.lobbyUI.intentionalLeave = false;
 
             this.state.side = view.getUint8(1);
             this.state.inGame = true;
@@ -252,6 +284,12 @@ class PongClient {
             this.state.p2active = false;
             
             this.stopGameLoop();
+            this.showStatus(""); 
+            
+            if (!this.lobbyUI.intentionalLeave) {
+                alert("Rozgrywka zakończona - przeciwnik opuścił grę.");
+            }
+            this.lobbyUI.intentionalLeave = false;
             this.lobbyUI.showLobby();
         }
         else if (type === MsgType.MOVE) {
@@ -261,6 +299,11 @@ class PongClient {
             else if (side === 1) this.state.p2y = y;
         }
         else if (type === MsgType.GAME) {
+            if (this.waitingForOpponent) {
+                this.waitingForOpponent = false;
+                this.showStatus("Przeciwnik dołączył do gry!", 3000);
+            }
+
             this.state.p1y = view.getInt16(1);
             this.state.p2y = view.getInt16(3);
             this.state.ballX = view.getInt16(5);
