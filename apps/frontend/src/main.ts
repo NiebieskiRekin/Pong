@@ -1,4 +1,4 @@
-import { GAME_WIDTH, GAME_HEIGHT, PADDLE_HEIGHT, PADDLE_WIDTH, MsgType, NUM_ROOMS, PLAYER_START_Y, PADDLE_SPEED } from "@projekt_websocket/common";
+import { GAME_WIDTH, GAME_HEIGHT, PADDLE_HEIGHT, PADDLE_WIDTH, MsgType, NUM_ROOMS, PLAYER_START_Y, PADDLE_SPEED, BALL_SIZE } from "@projekt_websocket/common";
 import "./style.css";
 
 class GameState {
@@ -6,6 +6,8 @@ class GameState {
     public side = -1;
     public p1y = PLAYER_START_Y;
     public p2y = PLAYER_START_Y;
+    public p1dir = 0;
+    public p2dir = 0;
     public ballX = GAME_WIDTH / 2;
     public ballY = GAME_HEIGHT / 2;
     public ballVX = 0;
@@ -72,7 +74,7 @@ class Renderer {
         // Piłka
         this.ctx.fillStyle = '#FFFFFF';
         this.ctx.beginPath(); 
-        this.ctx.arc(state.ballX, state.ballY, 10, 0, Math.PI * 2); 
+        this.ctx.arc(state.ballX, state.ballY, BALL_SIZE, 0, Math.PI * 2); 
         this.ctx.fill();
     }
 }
@@ -110,19 +112,22 @@ class NetworkManager {
         }
     }
 
-    public sendMove(y: number) {
+    public sendMove(y: number, dir: number) {
         if (this.ws.readyState === WebSocket.OPEN) {
-            const buffer = new ArrayBuffer(3);
+            const buffer = new ArrayBuffer(4);
             const view = new DataView(buffer);
             view.setUint8(0, MsgType.MOVE);
             view.setInt16(1, Math.round(y));
+            view.setInt8(3, dir);
             this.ws.send(buffer);
         }
     }
 }
 
 class LobbyUI {
-    private network: NetworkManager
+    public intentionalLeave: boolean = false;
+    private network: NetworkManager;
+    
     constructor(network: NetworkManager) {
         this.network = network;
     }
@@ -188,6 +193,7 @@ class PongClient {
 
     private myY = PLAYER_START_Y;
     private lastSentY = -1;
+    private lastSentDir = 0;
     private syncedAfterRefresh = false;
     private waitingForOpponent = false;
 
@@ -231,7 +237,6 @@ class PongClient {
 
         if (type === MsgType.LOBBY) {
             this.lobbyUI.update(view);
-            // Jeśli dostaliśmy LOBBY, oznacza to, że serwer uważa nas za będących w lobby.
             if (this.state.inGame) {
                 this.stopGameLoop();
                 this.lobbyUI.showLobby();
@@ -239,9 +244,11 @@ class PongClient {
             }
         }
         else if (type === MsgType.END ){
-            this.stopGameLoop()
+            this.stopGameLoop();
             this.state.inGame = false;
-            console.log("Won "+view.getUint8(1)+1);
+            this.showStatus("");
+            const winPlayer = view.getUint8(1) + 1;
+            alert(`Koniec gry! Wygrał gracz ${winPlayer}`);
             this.lobbyUI.showLobby();
         }
         else if (type === MsgType.SESSION_MOVED) {
@@ -270,11 +277,12 @@ class PongClient {
             this.state.side = view.getUint8(1);
             this.state.inGame = true;
             this.lobbyUI.hideLobby();
-            if (this.state.side == 0)
-                this.state.p1active = true;
-            if (this.state.side == 1)
-                this.state.p2active = true;
+            if (this.state.side === 0) this.state.p1active = true;
+            if (this.state.side === 1) this.state.p2active = true;
             
+            this.waitingForOpponent = true;
+            this.showStatus("Oczekiwanie na drugiego gracza...");
+
             this.lastTime = performance.now();
             this.startGameLoop();
         }
@@ -295,8 +303,9 @@ class PongClient {
         else if (type === MsgType.MOVE) {
             const side = view.getUint8(1);
             const y = view.getInt16(2);
-            if (side === 0) this.state.p1y = y;
-            else if (side === 1) this.state.p2y = y;
+            const dir = view.getInt8(4);
+            if (side === 0) { this.state.p1y = y; this.state.p1dir = dir; }
+            else if (side === 1) { this.state.p2y = y; this.state.p2dir = dir; }
         }
         else if (type === MsgType.GAME) {
             if (this.waitingForOpponent) {
@@ -312,8 +321,11 @@ class PongClient {
             this.state.score2 = view.getUint8(10);
             this.state.ballVX = view.getFloat32(11);
             this.state.ballVY = view.getFloat32(15);
-            this.state.p1active = true
-            this.state.p2active = true
+            this.state.p1dir = view.getInt8(19);
+            this.state.p2dir = view.getInt8(20);
+            
+            this.state.p1active = true;
+            this.state.p2active = true;
 
             if (!this.syncedAfterRefresh) {
                 this.myY = this.state.side === 0 ? this.state.p1y : this.state.p2y;
@@ -345,23 +357,38 @@ class PongClient {
         this.state.ballY += this.state.ballVY * delta;
 
         // Lokalna korekta kolizji z sufitami
-        if (this.state.ballY <= 0 || this.state.ballY >= GAME_HEIGHT - 10) {
+        if (this.state.ballY <= 0 || this.state.ballY >= GAME_HEIGHT - BALL_SIZE) {
             this.state.ballVY *= -1;
-            this.state.ballY = this.state.ballY <= 0 ? 0 : GAME_HEIGHT - 10;
+            this.state.ballY = this.state.ballY <= 0 ? 0 : GAME_HEIGHT - BALL_SIZE;
         }
 
-        // piksele na sekundę
-        const moveDist = PADDLE_SPEED * delta;
-        if (this.input.keys.ArrowUp) this.myY -= moveDist;
-        if (this.input.keys.ArrowDown) this.myY += moveDist;
+        // Predykcja rakietki przeciwnika
+        if (this.state.side === 0) {
+            this.state.p2y += this.state.p2dir * PADDLE_SPEED * delta;
+            if (this.state.p2y < 0) this.state.p2y = 0;
+            if (this.state.p2y > GAME_HEIGHT - PADDLE_HEIGHT) this.state.p2y = GAME_HEIGHT - PADDLE_HEIGHT;
+        } else {
+            this.state.p1y += this.state.p1dir * PADDLE_SPEED * delta;
+            if (this.state.p1y < 0) this.state.p1y = 0;
+            if (this.state.p1y > GAME_HEIGHT - PADDLE_HEIGHT) this.state.p1y = GAME_HEIGHT - PADDLE_HEIGHT;
+        }
 
+        // Obsługa własnej rakietki
+        let currentDir = 0;
+        if (this.input.keys.ArrowUp) currentDir -= 1;
+        if (this.input.keys.ArrowDown) currentDir += 1;
+
+        this.myY += currentDir * PADDLE_SPEED * delta;
+        
         if (this.myY < 0) this.myY = 0;
         if (this.myY > GAME_HEIGHT - PADDLE_HEIGHT) this.myY = GAME_HEIGHT - PADDLE_HEIGHT;
 
-        // Wysłanie tylko jeśli gracz przesunął paletkę o min 1 piksel
-        if (Math.abs(this.myY - this.lastSentY) >= 1) {
-            this.network.sendMove(this.myY);
+        // if (currentDir !== this.lastSentDir || Math.abs(this.myY - this.lastSentY) > 100) {
+        if (currentDir !== this.lastSentDir) {
+            this.network.sendMove(this.myY, currentDir);
+            this.lastSentDir = currentDir;
             this.lastSentY = this.myY;
+            this.lastTime = timestamp;
         }
 
         this.renderer.draw(this.state, this.myY);

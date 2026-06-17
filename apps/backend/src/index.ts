@@ -7,6 +7,8 @@ class GameRoom {
     public players: [string | null, string | null] = [null, null];
     public p1y: number = PLAYER_START_Y;
     public p2y: number = PLAYER_START_Y;
+    public p1dir: number = 0;
+    public p2dir: number = 0;
     public ball = { x: GAME_WIDTH / 2, y: GAME_HEIGHT / 2, vx: 0, vy: 0 };
     public score = { p1: 0, p2: 0 };
     public active: boolean = false;
@@ -71,6 +73,8 @@ class GameRoom {
         this.score = { p1: 0, p2: 0 };
         this.p1y = PLAYER_START_Y;
         this.p2y = PLAYER_START_Y;
+        this.p1dir = 0;
+        this.p2dir = 0;
     }
 
     public pause() {
@@ -142,7 +146,6 @@ class GameRoom {
         if (this.ball.y <= 0 || this.ball.y >= GAME_HEIGHT - BALL_SIZE) {
             this.ball.vy *= -1;
             this.ball.y = this.ball.y <= 0 ? 0 : GAME_HEIGHT - BALL_SIZE;
-            syncRequired = true;
         }
 
         // Kolizja z lewą paletką
@@ -165,7 +168,7 @@ class GameRoom {
         if (this.ball.x < 0) { this.score.p2++; this.resetBall(); syncRequired = true; } 
         else if (this.ball.x > GAME_WIDTH) { this.score.p1++; this.resetBall(); syncRequired = true; }
 
-        if (this.score.p1 >= 255){
+        if (this.score.p1 >= 10){
             this.active = false;
             const buf = Buffer.alloc(2); 
             buf.writeUInt8(MsgType.END, 0);
@@ -182,7 +185,7 @@ class GameRoom {
             sessionManager.broadcastLobby(rooms);
             return;
         }
-        if (this.score.p2 >= 255) {
+        if (this.score.p2 >= 10) {
             this.active = false;
             const buf = Buffer.alloc(2); 
             buf.writeUInt8(MsgType.END, 0);
@@ -225,16 +228,18 @@ class GameRoom {
     }
 
     public getFullStateBuffer(): Buffer {
-        const buf = Buffer.alloc(19); 
+        const buf = Buffer.alloc(21);
         buf.writeUInt8(MsgType.GAME, 0);
-        buf.writeInt16BE(this.p1y, 1);
-        buf.writeInt16BE(this.p2y, 3);
+        buf.writeInt16BE(Math.round(this.p1y), 1);
+        buf.writeInt16BE(Math.round(this.p2y), 3);
         buf.writeInt16BE(Math.round(this.ball.x), 5);
         buf.writeInt16BE(Math.round(this.ball.y), 7);
         buf.writeUInt8(this.score.p1, 9);
         buf.writeUInt8(this.score.p2, 10);
         buf.writeFloatBE(this.ball.vx, 11);
         buf.writeFloatBE(this.ball.vy, 15);
+        buf.writeInt8(this.p1dir, 19);
+        buf.writeInt8(this.p2dir, 20);
         return buf;
     }
 
@@ -253,7 +258,6 @@ class SessionManager {
     public register(sessionId: string, ws: WebSocket) {
         let session = this.sessions.get(sessionId);
         if (session) {
-            // Jeśli sesja z nowej karty łączy się, a stare gniazdo nadal działa
             if (session.ws !== ws && session.ws.readyState === WebSocket.OPEN) {
                 const buf = Buffer.alloc(1);
                 buf.writeUInt8(MsgType.SESSION_MOVED, 0);
@@ -335,7 +339,6 @@ wss.on('connection', (ws: WebSocket, req: IncomingMessage) => {
 
             sessionManager.sendTo(sessionId, room.getFullStateBuffer());
             
-            // Wznawiamy grę, jeśli po odświeżeniu obaj gracze są podłączeni
             const p1 = sessionManager.getSession(room.players[0] || "");
             const p2 = sessionManager.getSession(room.players[1] || "");
             const p1Ready = p1 && p1.ws.readyState === WebSocket.OPEN;
@@ -376,23 +379,22 @@ wss.on('connection', (ws: WebSocket, req: IncomingMessage) => {
                 room.forceEndAndKick();
             }
         }
-        else if (type === MsgType.MOVE && message.length === 3 && session.roomId !== null) {
+        else if (type === MsgType.MOVE && message.length === 4 && session.roomId !== null) {
             const newY = message.readInt16BE(1);
+            const dir = message.readInt8(3);
             const room = rooms[session.roomId];
             
-            let changed = false;
-            if (session.side === 0 && room.p1y !== newY) { room.p1y = newY; changed = true; }
-            else if (session.side === 1 && room.p2y !== newY) { room.p2y = newY; changed = true; }
+            if (session.side === 0) { room.p1y = newY; room.p1dir = dir; }
+            else if (session.side === 1) { room.p2y = newY; room.p2dir = dir; }
 
-            if (changed) {
-                const outBuf = Buffer.alloc(4);
-                outBuf.writeUInt8(MsgType.MOVE, 0);
-                outBuf.writeUInt8(session.side!, 1);
-                outBuf.writeInt16BE(newY, 2);
+            const outBuf = Buffer.alloc(5);
+            outBuf.writeUInt8(MsgType.MOVE, 0);
+            outBuf.writeUInt8(session.side!, 1);
+            outBuf.writeInt16BE(newY, 2);
+            outBuf.writeInt8(dir, 4);
 
-                const otherPlayerId = room.players[session.side === 0 ? 1 : 0];
-                if (otherPlayerId) sessionManager.sendTo(otherPlayerId, outBuf);
-            }
+            const otherPlayerId = room.players[session.side === 0 ? 1 : 0];
+            if (otherPlayerId) sessionManager.sendTo(otherPlayerId, outBuf);
         }
     });
 
