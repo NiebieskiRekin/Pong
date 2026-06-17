@@ -223,6 +223,11 @@ class PongClient {
             this.lobbyUI.showLobby();
         }
         else if (type === MsgType.JOINED) {
+            this.state = new GameState();
+            this.myY = PLAYER_START_Y;
+            this.syncedAfterRefresh = false;
+            this.lastSentY = -1;
+
             this.state.side = view.getUint8(1);
             this.state.inGame = true;
             this.lobbyUI.hideLobby();

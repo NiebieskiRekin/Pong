@@ -64,6 +64,33 @@ class GameRoom {
         }
         this.resetBallImmediate();
         this.score = { p1: 0, p2: 0 };
+        this.p1y = PLAYER_START_Y;
+        this.p2y = PLAYER_START_Y;
+    }
+
+    public pause() {
+        this.active = false;
+        if (this.timeoutId) {
+            clearTimeout(this.timeoutId);
+            this.timeoutId = null;
+        }
+        if (this.resetTimeoutId) {
+            clearTimeout(this.resetTimeoutId);
+            this.resetTimeoutId = null;
+        }
+    }
+
+    public resume() {
+        if (this.active) return;
+        this.active = true;
+        this.lastTickTime = performance.now();
+        
+        if (this.ball.vx === 0 && this.ball.vy === 0) {
+            this.resetBall();
+        } else {
+            this.broadcastState();
+            this.loop();
+        }
     }
 
     private loop() {
@@ -116,26 +143,34 @@ class GameRoom {
             this.active = false;
             const buf = Buffer.alloc(2); 
             buf.writeUInt8(MsgType.END, 0);
-            buf.writeUint8(0, 1);
+            buf.writeUInt8(0, 1);
             this.players.forEach(sessionId => {
                 if (sessionId) {
                     sessionManager.sendTo(sessionId, buf);
-                    sessionManager.broadcastLobby(rooms)
+                    const s = sessionManager.getSession(sessionId);
+                    if (s) { s.roomId = null; s.side = null; }
                 }
             });
+            this.players = [null, null];
+            this.stop();
+            sessionManager.broadcastLobby(rooms);
             return;
         }
         if (this.score.p2 >= 255) {
             this.active = false;
             const buf = Buffer.alloc(2); 
             buf.writeUInt8(MsgType.END, 0);
-            buf.writeUint8(1, 1);
+            buf.writeUInt8(1, 1);
             this.players.forEach(sessionId => {
                 if (sessionId) {
-                    sessionManager.sendTo(sessionId, buf)
-                    sessionManager.broadcastLobby(rooms)
+                    sessionManager.sendTo(sessionId, buf);
+                    const s = sessionManager.getSession(sessionId);
+                    if (s) { s.roomId = null; s.side = null; }
                 }
             });
+            this.players = [null, null];
+            this.stop();
+            sessionManager.broadcastLobby(rooms);
             return;
         }
 
@@ -262,6 +297,16 @@ wss.on('connection', (ws: WebSocket, req: IncomingMessage) => {
         const room = rooms[session.roomId];
         if (room) {
             sessionManager.sendTo(sessionId, room.getFullStateBuffer());
+            
+            // Wznawiamy grę, jeśli po odświeżeniu obaj gracze są podłączeni
+            const p1 = sessionManager.getSession(room.players[0] || "");
+            const p2 = sessionManager.getSession(room.players[1] || "");
+            const p1Ready = p1 && p1.ws.readyState === WebSocket.OPEN;
+            const p2Ready = p2 && p2.ws.readyState === WebSocket.OPEN;
+            
+            if (p1Ready && p2Ready && !room.active) {
+                room.resume();
+            }
         }
     }
 
@@ -333,7 +378,7 @@ wss.on('connection', (ws: WebSocket, req: IncomingMessage) => {
             return;
         }
         const room = rooms[session.roomId];
-        room.stop()
+        room.pause();
     });
 });
 
