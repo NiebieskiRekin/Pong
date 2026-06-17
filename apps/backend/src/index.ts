@@ -1,6 +1,6 @@
 import { WebSocketServer, WebSocket } from 'ws';
 import { IncomingMessage } from 'http';
-import { GAME_WIDTH, GAME_HEIGHT, PADDLE_HEIGHT, PADDLE_WIDTH, BALL_SIZE, TICK_RATE, PLAYER_START_Y, NUM_ROOMS, MsgType, BALL_BASE_SPEED_X, BALL_BASE_SPEED_Y } from '@projekt_websocket/common';
+import { GAME_WIDTH, GAME_HEIGHT, PADDLE_HEIGHT, PADDLE_WIDTH, BALL_SIZE, TICK_RATE, PLAYER_START_Y, NUM_ROOMS, MsgType, BALL_BASE_SPEED_X, BALL_BASE_SPEED_Y, KICK_TIMEOUT_MS } from '@projekt_websocket/common';
 
 class GameRoom {
     public id: number;
@@ -88,6 +88,24 @@ class GameRoom {
             this.broadcastState();
             this.loop();
         }
+    }
+
+    public forceEndAndKick() {
+        const playersToKick = [...this.players];
+        this.players = [null, null];
+        this.stop();
+
+        playersToKick.forEach(playerId => {
+            if (playerId) {
+                const s = sessionManager.getSession(playerId);
+                if (s) {
+                    s.roomId = null;
+                    s.side = null;
+                    sessionManager.sendLeft(s.ws, 0);
+                }
+            }
+        });
+        sessionManager.broadcastLobby(rooms);
     }
 
     private loop() {
@@ -219,10 +237,19 @@ class GameRoom {
 
 class SessionManager {
     private sessions = new Map<string, { ws: WebSocket, roomId: number | null, side: number | null }>();
+    public disconnectTimeouts = new Map<string, NodeJS.Timeout>();
 
     public register(sessionId: string, ws: WebSocket) {
         let session = this.sessions.get(sessionId);
         if (session) {
+            // Jeśli sesja z nowej karty łączy się, a stare gniazdo nadal działa
+            if (session.ws !== ws && session.ws.readyState === WebSocket.OPEN) {
+                const buf = Buffer.alloc(1);
+                buf.writeUInt8(MsgType.SESSION_MOVED, 0);
+                session.ws.send(buf, { binary: true });
+                session.ws.close();
+            }
+
             session.ws = ws; 
             if (session.roomId !== null) {
                 this.sendJoined(ws, session.side!);
@@ -290,6 +317,11 @@ wss.on('connection', (ws: WebSocket, req: IncomingMessage) => {
     } else {
         const room = rooms[session.roomId];
         if (room) {
+            if (sessionManager.disconnectTimeouts.has(sessionId)) {
+                clearTimeout(sessionManager.disconnectTimeouts.get(sessionId)!);
+                sessionManager.disconnectTimeouts.delete(sessionId);
+            }
+
             sessionManager.sendTo(sessionId, room.getFullStateBuffer());
             
             // Wznawiamy grę, jeśli po odświeżeniu obaj gracze są podłączeni
@@ -330,22 +362,8 @@ wss.on('connection', (ws: WebSocket, req: IncomingMessage) => {
         else if (type === MsgType.LEAVE_ROOM && session.roomId !== null) {
             const room = rooms[session.roomId];
             if (room) {
-                const playersToKick = [...room.players];
-                room.players = [null, null];
-                room.stop();
-
-                playersToKick.forEach(playerId => {
-                    if (playerId) {
-                        const s = sessionManager.getSession(playerId);
-                        if (s) {
-                            s.roomId = null;
-                            s.side = null;
-                            sessionManager.sendLeft(s.ws, 0);
-                        }
-                    }
-                });
+                room.forceEndAndKick();
             }
-            sessionManager.broadcastLobby(rooms);
         }
         else if (type === MsgType.MOVE && message.length === 3 && session.roomId !== null) {
             const newY = message.readInt16BE(1);
@@ -367,13 +385,26 @@ wss.on('connection', (ws: WebSocket, req: IncomingMessage) => {
         }
     });
 
-    // ws.on('close', () => {
-    //     if (session == null || session.roomId == null){
-    //         return;
-    //     }
-    //     const room = rooms[session.roomId];
-    //     room.pause();
-    // });
+    ws.on('close', () => {
+        if (session == null || session.roomId == null){
+            return;
+        }
+        if (session.ws !== ws) {
+            return;
+        }
+
+        const room = rooms[session.roomId];
+        room.pause();
+
+        const timeoutId = setTimeout(() => {
+            if (session.roomId === room.id) {
+                room.forceEndAndKick();
+            }
+            sessionManager.disconnectTimeouts.delete(sessionId);
+        }, KICK_TIMEOUT_MS);
+
+        sessionManager.disconnectTimeouts.set(sessionId, timeoutId);
+    });
 });
 
 console.log('Serwer działa na porcie 8080');

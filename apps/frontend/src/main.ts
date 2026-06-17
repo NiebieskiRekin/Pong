@@ -222,6 +222,13 @@ class PongClient {
             console.log("Won "+view.getUint8(1)+1);
             this.lobbyUI.showLobby();
         }
+        else if (type === MsgType.SESSION_MOVED) {
+            this.stopGameLoop();
+            this.state.inGame = false;
+            alert("Sesja została otwarta w innej karcie. Ten klient zostaje odłączony.");
+            this.lobbyUI.showLobby();
+            if (this.network.ws) this.network.ws.close();
+        }
         else if (type === MsgType.JOINED) {
             this.state = new GameState();
             this.myY = PLAYER_START_Y;

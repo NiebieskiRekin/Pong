@@ -6,6 +6,7 @@ export const BALL_SIZE = 10;
 export const TICK_RATE = 1000 / 60;
 export const PLAYER_START_Y = 250;
 export const NUM_ROOMS = 4;
+export const KICK_TIMEOUT_MS = 30000;
 
 // Prędkości bazowe podane w pikselach na sekundę
 export const BALL_BASE_SPEED_X = 200; 
@@ -19,5 +20,6 @@ export enum MsgType {
     LOBBY = 0x10,
     GAME = 0x11,
     JOINED = 0x12,
-    END = 0x13
+    END = 0x13,
+    SESSION_MOVED = 0x14
 }
