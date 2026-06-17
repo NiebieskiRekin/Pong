@@ -3,12 +3,13 @@ import { WebSocketServer } from 'ws'
 import { Hono } from 'hono'
 import type { WSContext } from 'hono/ws'
 import { sendJoin, type Player } from "@projekt_websocket/common"
+import { randomInt } from 'crypto'
 
 const app = new Hono()
 const wss = new WebSocketServer({ noServer: true })
 
 const players: Map<number,ExtPlayer> = new Map();
-const ws2player: Map<WSContext,{room: }> = new Map();
+const ws2player = new Map();
 let maxPlayerId = 0;
 
 
