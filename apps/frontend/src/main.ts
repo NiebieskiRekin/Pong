@@ -217,6 +217,12 @@ class PongClient {
                 this.state.inGame = false;
             }
         }
+        else if (type === MsgType.END ){
+            this.stopGameLoop()
+            this.state.inGame = false;
+            console.log("Won "+view.getUint8(1)+1);
+            this.lobbyUI.showLobby();
+        }
         else if (type === MsgType.JOINED) {
             this.state.side = view.getUint8(1);
             this.state.inGame = true;

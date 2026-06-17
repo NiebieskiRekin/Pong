@@ -108,6 +108,33 @@ class GameRoom {
         if (this.ball.x < 0) { this.score.p2++; this.resetBall(); syncRequired = true; } 
         else if (this.ball.x > GAME_WIDTH) { this.score.p1++; this.resetBall(); syncRequired = true; }
 
+        if (this.score.p1 >= 255){
+            this.active = false;
+            const buf = Buffer.alloc(2); 
+            buf.writeUInt8(MsgType.END, 0);
+            buf.writeUint8(0, 1);
+            this.players.forEach(sessionId => {
+                if (sessionId) {
+                    sessionManager.sendTo(sessionId, buf);
+                    sessionManager.broadcastLobby(rooms)
+                }
+            });
+            return;
+        }
+        if (this.score.p2 >= 255) {
+            this.active = false;
+            const buf = Buffer.alloc(2); 
+            buf.writeUInt8(MsgType.END, 0);
+            buf.writeUint8(1, 1);
+            this.players.forEach(sessionId => {
+                if (sessionId) {
+                    sessionManager.sendTo(sessionId, buf)
+                    sessionManager.broadcastLobby(rooms)
+                }
+            });
+            return;
+        }
+
         if (syncRequired) {
             this.broadcastState();
         }

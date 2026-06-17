@@ -18,5 +18,6 @@ export enum MsgType {
     LEAVE_ROOM = 0x03,
     LOBBY = 0x10,
     GAME = 0x11,
-    JOINED = 0x12
+    JOINED = 0x12,
+    END = 0x13
 }
