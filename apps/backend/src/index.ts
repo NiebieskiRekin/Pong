@@ -142,6 +142,8 @@ class GameRoom {
 
         this.ball.x += this.ball.vx * delta;
         this.ball.y += this.ball.vy * delta;
+        this.p1y += this.p1dir * PADDLE_SPEED * delta;
+        this.p2y += this.p2dir * PADDLE_SPEED * delta;
 
         // Odbicia od góry/dołu
         if (this.ball.y <= 0 || this.ball.y >= GAME_HEIGHT - BALL_SIZE) {
