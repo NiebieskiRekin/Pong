@@ -331,6 +331,11 @@ class PongClient {
                 this.myY = this.state.side === 0 ? this.state.p1y : this.state.p2y;
                 this.syncedAfterRefresh = true;
             }
+        } else if (type === MsgType.BALL){
+            this.state.ballX = view.getInt16(1);
+            this.state.ballY = view.getInt16(3);
+            this.state.ballVX = view.getFloat32(5);
+            this.state.ballVY = view.getFloat32(9);
         }
     }
 

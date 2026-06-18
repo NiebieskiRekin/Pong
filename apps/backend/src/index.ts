@@ -138,6 +138,7 @@ class GameRoom {
 
     private updatePhysics(delta: number) {
         let syncRequired = false;
+        let collision = false;
 
         this.ball.x += this.ball.vx * delta;
         this.ball.y += this.ball.vy * delta;
@@ -153,7 +154,8 @@ class GameRoom {
             this.ball.y + BALL_SIZE >= this.p1y && this.ball.y <= this.p1y + PADDLE_HEIGHT) {
             this.ball.vx *= -1.05;
             this.ball.x = 20 + PADDLE_WIDTH + 1;
-            syncRequired = true;
+            // syncRequired = true;
+            collision = true;
         }
         
         // Kolizja z prawą paletką
@@ -161,7 +163,23 @@ class GameRoom {
             this.ball.y + BALL_SIZE >= this.p2y && this.ball.y <= this.p2y + PADDLE_HEIGHT) {
             this.ball.vx *= -1.05;
             this.ball.x = GAME_WIDTH - 30 - PADDLE_WIDTH - 1;
-            syncRequired = true;
+            // syncRequired = true;
+            collision = true;
+        }
+
+        if (collision){
+            const buf = Buffer.alloc(13); 
+            buf.writeUInt8(MsgType.BALL, 0);
+            buf.writeInt16BE(this.ball.x,1);
+            buf.writeInt16BE(this.ball.y,3);
+            buf.writeFloatBE(this.ball.vx,5);
+            buf.writeFloatBE(this.ball.vy,9);
+            this.players.forEach(sessionId => {
+                if (sessionId) {
+                    sessionManager.sendTo(sessionId, buf);
+                }
+            });
+            return;
         }
 
         // Punkty
